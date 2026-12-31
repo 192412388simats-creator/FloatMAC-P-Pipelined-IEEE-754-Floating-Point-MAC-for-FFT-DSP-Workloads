@@ -1,0 +1,39 @@
+module fp32_multiplier(
+input  wire        sign_A,
+    input  wire        sign_B,
+
+    input  wire [7:0]  exp_A,
+    input  wire [7:0]  exp_B,
+
+    input  wire [23:0] sig_A,
+    input  wire [23:0] sig_B,
+
+    input  wire        zero_A,
+    input  wire        zero_B,
+
+    output wire        product_sign,
+    output wire [8:0]  product_exp,
+    output wire [47:0] product_sig,
+    output wire        product_zero
+);
+
+wire [47:0] raw_product;
+
+assign raw_product = sig_A * sig_B;
+
+assign product_sign = sign_A ^ sign_B;
+
+assign product_zero = zero_A | zero_B;
+
+// Exponent calculation with bias 127.
+// The extra bit allows the exponent to exceed 255.
+assign product_exp =
+    zero_A | zero_B ? 9'd0 :
+    raw_product[47] ? ({1'b0, exp_A} + {1'b0, exp_B} - 9'd126) :
+                      ({1'b0, exp_A} + {1'b0, exp_B} - 9'd127);
+
+// Normalize the product so its leading bit is at bit 47.
+assign product_sig =
+    raw_product[47] ? raw_product : (raw_product << 1);
+
+endmodule
