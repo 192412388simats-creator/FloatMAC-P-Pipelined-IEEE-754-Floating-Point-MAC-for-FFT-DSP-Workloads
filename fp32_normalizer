@@ -1,0 +1,271 @@
+module fp32_normalizer (
+    input  wire        clk,
+    input  wire        reset,
+
+    input  wire        result_sign,
+    input  wire [8:0]  result_exp,
+    input  wire [56:0] result_mag,
+
+    output reg  [31:0] result,
+    output reg         overflow
+);
+
+//================================================
+// STAGE 4: LEADING-ONE DETECTION AND NORMALIZATION
+//================================================
+
+reg [55:0] temp_mag;
+reg [55:0] normalized_next;
+reg [5:0]  shift_amt;
+reg [8:0]  exp_next;
+
+reg sign_next;
+reg underflow_next;
+reg zero_next;
+
+reg [55:0] normalized_stage4;
+reg [8:0]  exp_stage4;
+reg        sign_stage4;
+reg        underflow_stage4;
+reg        zero_stage4;
+
+//================================================
+// BALANCED LEADING-ONE DETECTOR
+//================================================
+
+always @(*) begin
+
+    temp_mag = result_mag[55:0];
+    shift_amt = 6'd0;
+
+    // Search upper 28 bits
+    if (temp_mag[55:28] == 28'b0) begin
+        temp_mag = temp_mag << 28;
+        shift_amt = shift_amt + 6'd28;
+    end
+
+    // Search upper 14 bits
+    if (temp_mag[55:42] == 14'b0) begin
+        temp_mag = temp_mag << 14;
+        shift_amt = shift_amt + 6'd14;
+    end
+
+    // Search upper 7 bits
+    if (temp_mag[55:49] == 7'b0) begin
+        temp_mag = temp_mag << 7;
+        shift_amt = shift_amt + 6'd7;
+    end
+
+    // Search upper 4 bits
+    if (temp_mag[55:52] == 4'b0) begin
+        temp_mag = temp_mag << 4;
+        shift_amt = shift_amt + 6'd4;
+    end
+
+    // Search upper 2 bits
+    if (temp_mag[55:54] == 2'b0) begin
+        temp_mag = temp_mag << 2;
+        shift_amt = shift_amt + 6'd2;
+    end
+
+    // Search upper 1 bit
+    if (temp_mag[55] == 1'b0) begin
+        temp_mag = temp_mag << 1;
+        shift_amt = shift_amt + 6'd1;
+    end
+
+end
+
+//================================================
+// NORMALIZATION CONTROL
+//================================================
+
+always @(*) begin
+
+    normalized_next = 56'b0;
+    exp_next = result_exp;
+
+    sign_next = result_sign;
+    underflow_next = 1'b0;
+    zero_next = 1'b0;
+
+    if (result_mag == 57'b0) begin
+
+        zero_next = 1'b1;
+
+    end
+    else if (result_mag[56]) begin
+
+        // Handle addition carry
+        normalized_next = result_mag[56:1];
+
+        // Preserve sticky information
+        normalized_next[0] =
+            normalized_next[0] | result_mag[0];
+
+        exp_next = result_exp + 9'd1;
+
+    end
+    else begin
+
+        normalized_next = temp_mag;
+
+        // Detect exponent underflow
+        if ({3'b000, shift_amt} >= result_exp) begin
+
+            underflow_next = 1'b1;
+
+        end
+        else begin
+
+            exp_next = result_exp - {3'b000, shift_amt};
+
+        end
+
+    end
+
+end
+
+//================================================
+// STAGE 4 REGISTERS
+//================================================
+
+always @(posedge clk) begin
+
+    if (reset) begin
+
+        normalized_stage4 <= 56'b0;
+        exp_stage4 <= 9'b0;
+        sign_stage4 <= 1'b0;
+        underflow_stage4 <= 1'b0;
+        zero_stage4 <= 1'b1;
+
+    end
+    else begin
+
+        normalized_stage4 <= normalized_next;
+        exp_stage4 <= exp_next;
+        sign_stage4 <= sign_next;
+        underflow_stage4 <= underflow_next;
+        zero_stage4 <= zero_next;
+
+    end
+
+end
+
+//================================================
+// STAGE 5: ROUNDING AND PACKING
+//================================================
+
+reg [23:0] mantissa_next;
+reg [24:0] rounded_next;
+
+reg guard_next;
+reg round_next;
+reg sticky_next;
+
+reg [8:0] final_exp_next;
+
+reg [31:0] result_next;
+reg overflow_next;
+
+always @(*) begin
+
+    mantissa_next = normalized_stage4[55:32];
+    rounded_next = 25'b0;
+
+    guard_next = normalized_stage4[31];
+    round_next = normalized_stage4[30];
+    sticky_next = |normalized_stage4[29:0];
+
+    final_exp_next = exp_stage4;
+
+    result_next = 32'b0;
+    overflow_next = 1'b0;
+
+    if (zero_stage4 || underflow_stage4) begin
+
+        result_next = {sign_stage4, 31'b0};
+
+    end
+    else begin
+
+        // Round to nearest, ties to even
+        rounded_next = {1'b0, mantissa_next};
+
+        if (guard_next &&
+            (round_next || sticky_next || mantissa_next[0])) begin
+
+            rounded_next = rounded_next + 25'd1;
+
+        end
+
+        // Handle rounding carry
+        if (rounded_next[24]) begin
+
+            mantissa_next = rounded_next[24:1];
+            final_exp_next = final_exp_next + 9'd1;
+
+        end
+        else begin
+
+            mantissa_next = rounded_next[23:0];
+
+        end
+
+        // Exponent overflow
+        if (final_exp_next >= 9'd255) begin
+
+            result_next = {
+                sign_stage4,
+                8'hFF,
+                23'b0
+            };
+
+            overflow_next = 1'b1;
+
+        end
+
+        // Exponent underflow
+        else if (final_exp_next == 9'd0) begin
+
+            result_next = {sign_stage4, 31'b0};
+
+        end
+
+        else begin
+
+            result_next = {
+                sign_stage4,
+                final_exp_next[7:0],
+                mantissa_next[22:0]
+            };
+
+        end
+
+    end
+
+end
+
+//================================================
+// STAGE 5 OUTPUT REGISTERS
+//================================================
+
+always @(posedge clk) begin
+
+    if (reset) begin
+
+        result <= 32'b0;
+        overflow <= 1'b0;
+
+    end
+    else begin
+
+        result <= result_next;
+        overflow <= overflow_next;
+
+    end
+
+end
+
+endmodule
