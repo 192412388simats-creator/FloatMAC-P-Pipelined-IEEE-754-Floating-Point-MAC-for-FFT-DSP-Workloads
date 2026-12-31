@@ -1,0 +1,142 @@
+module fp32_align_add(
+input  wire        product_sign,
+    input  wire [8:0]  product_exp,
+    input  wire [47:0] product_sig,
+    input  wire        product_zero,
+
+    input  wire        sign_C,
+    input  wire [7:0]  exp_C,
+    input  wire [23:0] sig_C,
+    input  wire        zero_C,
+
+    output reg         result_sign,
+    output reg  [8:0]  result_exp,
+    output reg  [56:0] result_mag
+);
+
+reg [55:0] product_ext;
+reg [55:0] c_ext;
+
+reg [55:0] aligned_product;
+reg [55:0] aligned_c;
+
+reg [8:0] c_exp_ext;
+reg [8:0] diff;
+
+integer i;
+
+// Right shift with sticky-bit preservation.
+function [55:0] shift_right_jam;
+    input [55:0] value;
+    input [8:0] amount;
+
+    reg sticky;
+    integer j;
+
+    begin
+        sticky = 1'b0;
+
+        if (amount == 0) begin
+            shift_right_jam = value;
+        end
+        else if (amount >= 56) begin
+            shift_right_jam = 56'b0;
+            shift_right_jam[0] = |value;
+        end
+        else begin
+            for (j = 0; j < 56; j = j + 1)
+                if (j < amount)
+                    sticky = sticky | value[j];
+
+            shift_right_jam = value >> amount;
+            shift_right_jam[0] = shift_right_jam[0] | sticky;
+        end
+    end
+endfunction
+
+always @(*) begin
+
+    product_ext = {product_sig, 8'b0};
+    c_ext       = {sig_C, 32'b0};
+
+    c_exp_ext = {1'b0, exp_C};
+
+    aligned_product = 56'b0;
+    aligned_c       = 56'b0;
+
+    result_sign = 1'b0;
+    result_exp  = 9'b0;
+    result_mag  = 57'b0;
+
+    diff = 9'b0;
+
+    if (product_zero && zero_C) begin
+        result_sign = product_sign;
+        result_exp  = 9'b0;
+        result_mag  = 57'b0;
+    end
+    else if (product_zero) begin
+        result_sign = sign_C;
+        result_exp  = c_exp_ext;
+        result_mag  = {1'b0, c_ext};
+    end
+    else if (zero_C) begin
+        result_sign = product_sign;
+        result_exp  = product_exp;
+        result_mag  = {1'b0, product_ext};
+    end
+    else if (product_exp >= c_exp_ext) begin
+
+        diff = product_exp - c_exp_ext;
+
+        aligned_product = product_ext;
+        aligned_c = shift_right_jam(c_ext, diff);
+
+        result_exp = product_exp;
+
+        if (product_sign == sign_C) begin
+            result_sign = product_sign;
+            result_mag = {1'b0, aligned_product}
+                       + {1'b0, aligned_c};
+        end
+        else if (aligned_product >= aligned_c) begin
+            result_sign = product_sign;
+            result_mag = {1'b0, aligned_product}
+                       - {1'b0, aligned_c};
+        end
+        else begin
+            result_sign = sign_C;
+            result_mag = {1'b0, aligned_c}
+                       - {1'b0, aligned_product};
+        end
+
+    end
+    else begin
+
+        diff = c_exp_ext - product_exp;
+
+        aligned_product = shift_right_jam(product_ext, diff);
+        aligned_c = c_ext;
+
+        result_exp = c_exp_ext;
+
+        if (product_sign == sign_C) begin
+            result_sign = sign_C;
+            result_mag = {1'b0, aligned_product}
+                       + {1'b0, aligned_c};
+        end
+        else if (aligned_product >= aligned_c) begin
+            result_sign = product_sign;
+            result_mag = {1'b0, aligned_product}
+                       - {1'b0, aligned_c};
+        end
+        else begin
+            result_sign = sign_C;
+            result_mag = {1'b0, aligned_c}
+                       - {1'b0, aligned_product};
+        end
+    end
+
+end
+
+endmodule
