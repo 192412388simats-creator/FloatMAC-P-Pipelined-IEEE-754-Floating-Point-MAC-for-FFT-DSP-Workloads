@@ -1,0 +1,42 @@
+module fp32_unpack(
+ input  wire [31:0] A,
+    input  wire [31:0] B,
+    input  wire [31:0] C,
+
+    output wire        sign_A,
+    output wire        sign_B,
+    output wire        sign_C,
+
+    output wire [7:0]  exp_A,
+    output wire [7:0]  exp_B,
+    output wire [7:0]  exp_C,
+
+    output wire [23:0] sig_A,
+    output wire [23:0] sig_B,
+    output wire [23:0] sig_C,
+
+    output wire        zero_A,
+    output wire        zero_B,
+    output wire        zero_C
+);
+
+assign sign_A = A[31];
+assign sign_B = B[31];
+assign sign_C = C[31];
+
+assign exp_A = A[30:23];
+assign exp_B = B[30:23];
+assign exp_C = C[30:23];
+
+assign zero_A = (A[30:0] == 31'b0);
+assign zero_B = (B[30:0] == 31'b0);
+assign zero_C = (C[30:0] == 31'b0);
+
+// Hidden bit is 1 for normal values.
+// For zero, the significand is set to zero.
+assign sig_A = zero_A ? 24'b0 : {1'b1, A[22:0]};
+assign sig_B = zero_B ? 24'b0 : {1'b1, B[22:0]};
+assign sig_C = zero_C ? 24'b0 : {1'b1, C[22:0]};
+
+    
+endmodule
