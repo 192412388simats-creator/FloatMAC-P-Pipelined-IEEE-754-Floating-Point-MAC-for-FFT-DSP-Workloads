@@ -1,0 +1,151 @@
+module floatmac_tb;
+
+reg clk;
+reg reset;
+reg in_valid;
+
+reg [31:0] A;
+reg [31:0] B;
+reg [31:0] C;
+
+wire [31:0] Y;
+wire out_valid;
+wire overflow;
+
+integer errors;
+
+floatmac_top DUT (
+    .clk(clk),
+    .reset(reset),
+    .in_valid(in_valid),
+    .A(A),
+    .B(B),
+    .C(C),
+    .Y(Y),
+    .out_valid(out_valid),
+    .overflow(overflow)
+);
+
+// 50 MHz clock: 20 ns period
+initial begin
+    clk = 1'b0;
+    forever #10 clk = ~clk;
+end
+
+// Apply a test and check its output
+task apply_test;
+    input [31:0] a;
+    input [31:0] b;
+    input [31:0] c;
+    input [31:0] expected;
+
+    begin
+        // Apply inputs at falling edge
+        @(negedge clk);
+
+        A = a;
+        B = b;
+        C = c;
+        in_valid = 1'b1;
+
+        // One-cycle input-valid pulse
+        @(negedge clk);
+        in_valid = 1'b0;
+
+        // Wait for the matching output
+        @(posedge out_valid);
+        #1;
+
+        if (Y === expected && overflow === 1'b0) begin
+            $display("PASS: A=%h B=%h C=%h Y=%h",
+                     a, b, c, Y);
+        end
+        else begin
+            $display("FAIL: A=%h B=%h C=%h Expected=%h Actual=%h Overflow=%b",
+                     a, b, c, expected, Y, overflow);
+            errors = errors + 1;
+        end
+
+        @(negedge clk);
+    end
+endtask
+
+initial begin
+
+    reset = 1'b1;
+    in_valid = 1'b0;
+
+    A = 32'b0;
+    B = 32'b0;
+    C = 32'b0;
+
+    errors = 0;
+
+    // Apply reset
+    repeat (2) @(negedge clk);
+    reset = 1'b0;
+
+    // Test 1: (2.0 * 3.0) + 1.0 = 7.0
+    apply_test(
+        32'h40000000,
+        32'h40400000,
+        32'h3F800000,
+        32'h40E00000
+    );
+
+    // Test 2: (2.0 * 2.0) + 3.0 = 7.0
+    apply_test(
+        32'h40000000,
+        32'h40000000,
+        32'h40400000,
+        32'h40E00000
+    );
+
+    // Test 3: (3.0 * 2.0) - 1.0 = 5.0
+    apply_test(
+        32'h40400000,
+        32'h40000000,
+        32'hBF800000,
+        32'h40A00000
+    );
+
+    // Test 4: (2.0 * 3.0) - 6.0 = 0.0
+    apply_test(
+        32'h40000000,
+        32'h40400000,
+        32'hC0C00000,
+        32'h00000000
+    );
+
+    // Test 5: (0.0 * 3.0) + 2.0 = 2.0
+    apply_test(
+        32'h00000000,
+        32'h40400000,
+        32'h40000000,
+        32'h40000000
+    );
+
+    // Test 6: (-2.0 * 3.0) + 1.0 = -5.0
+    apply_test(
+        32'hC0000000,
+        32'h40400000,
+        32'h3F800000,
+        32'hC0A00000
+    );
+
+    // Display final result
+    $display("--------------------------------");
+    $display("Simulation completed.");
+    $display("Number of errors = %0d", errors);
+    $display("--------------------------------");
+
+    if (errors == 0)
+        $display("ALL TESTS PASSED");
+    else
+        $display("SOME TESTS FAILED");
+
+    $finish;
+
+end
+
+endmodule
